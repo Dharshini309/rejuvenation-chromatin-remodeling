@@ -1,0 +1,638 @@
+---
+title: "Temporal Chromatin Remodeling and Rejuvenation-Associated Gene Expression"
+author: "Dharshini"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+    number_sections: true
+    code_folding: show
+    theme: readable
+---
+
+# Project question
+
+Do temporal H3K27me3 domain-boundary dynamics during OSKM-mediated reprogramming coincide with phase-specific transcriptional programs, and are regulatory elements associated with persistent-rejuvenation genes positioned near moving chromatin boundaries?
+
+This notebook combines previously processed, documented project inputs. It does **not** recreate raw ChIP-seq peak calling or the original microarray differential-expression model from FASTQ/CEL files. Those steps are represented here by the processed boundary-movement and DEG tables supplied with the project.
+
+# 1. Reproducibility and project layout
+
+Run this notebook from the repository root, or place it in `analysis/` within the repository. Expected layout:
+
+```text
+rejuvenation-chromatin-remodeling/
+├── analysis/rejuvenation_master_analysis.Rmd
+├── data/
+│   ├── expression/GSE67462_gene_expression_temporal_means.tsv
+│   ├── differential_expression/DEG_successive_all_results_long.csv
+│   ├── boundary_movement/H3K27me3_boundary_movement_ALL_TRANSITIONS.tsv
+│   ├── nair_regulatory_elements/Nair_53_highconfidence.txt
+│   ├── human_persistent_genes/persistent_53_genes.csv
+│   └── nair_regulatory_elements/d11_d15_H3K27ac_vs_H3K27me3_candidate_comparison.csv
+└── results/
+    ├── figures/
+    └── tables/
+```
+
+The H3K27ac movement file is optional in this version because it was not among the confirmed uploaded tabular inputs. If added, use the same standardized columns as the H3K27me3 movement file and name it `H3K27ac_boundary_movement_ALL_TRANSITIONS.tsv`.
+
+```{r setup, message=FALSE, warning=FALSE}
+required_packages <- c(
+  "data.table", "dplyr", "tidyr", "stringr", "ggplot2",
+  "readr", "tibble", "forcats", "pheatmap",
+  "clusterProfiler", "org.Mm.eg.db", "AnnotationDbi"
+)
+
+install_if_missing <- function(pkgs) {
+  missing <- pkgs[!vapply(pkgs, requireNamespace, logical(1), quietly = TRUE)]
+  if (length(missing)) {
+    install.packages(setdiff(missing, c("clusterProfiler", "org.Mm.eg.db")))
+    if (any(c("clusterProfiler", "org.Mm.eg.db") %in% missing)) {
+      if (!requireNamespace("BiocManager", quietly = TRUE)) {
+        install.packages("BiocManager")
+      }
+      BiocManager::install(
+        intersect(c("clusterProfiler", "org.Mm.eg.db"), missing),
+        ask = FALSE, update = FALSE
+      )
+    }
+  }
+}
+install_if_missing(required_packages)
+
+suppressPackageStartupMessages({
+  library(data.table)
+  library(dplyr)
+  library(tidyr)
+  library(stringr)
+  library(ggplot2)
+  library(readr)
+  library(tibble)
+  library(forcats)
+  library(pheatmap)
+  library(clusterProfiler)
+  library(org.Mm.eg.db)
+  library(AnnotationDbi)
+})
+
+# Find the repository root whether knitting from root or analysis/.
+find_project_root <- function() {
+  candidates <- c(getwd(), dirname(getwd()), "..")
+  for (p in candidates) {
+    if (dir.exists(file.path(p, "data"))) return(normalizePath(p))
+  }
+  normalizePath(getwd())
+}
+project_root <- find_project_root()
+data_dir <- file.path(project_root, "data")
+results_dir <- file.path(project_root, "results")
+fig_dir <- file.path(results_dir, "figures")
+table_dir <- file.path(results_dir, "tables")
+
+dir.create(fig_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(table_dir, recursive = TRUE, showWarnings = FALSE)
+
+# All input paths are repository-relative: no personal computer paths.
+files <- list(
+  expression = file.path(data_dir, "expression",
+                         "GSE67462_gene_expression_temporal_means.tsv"),
+  deg = file.path(data_dir, "differential_expression",
+                  "DEG_successive_all_results_long.csv"),
+  k27me3 = file.path(data_dir, "boundary_movement",
+                     "H3K27me3_boundary_movement_ALL_TRANSITIONS.tsv"),
+  nair = file.path(data_dir, "nair_regulatory_elements",
+                   "Nair_53_highconfidence.txt"),
+  persistent53 = file.path(data_dir, "human_persistent_genes",
+                            "persistent_53_genes.csv"),
+  candidate = file.path(data_dir, "nair_regulatory_elements",
+                        "d11_d15_H3K27ac_vs_H3K27me3_candidate_comparison.csv"),
+  k27ac = file.path(data_dir, "boundary_movement",
+                    "H3K27ac_boundary_movement_ALL_TRANSITIONS.tsv")
+)
+
+required_files <- unlist(files[c("expression", "deg", "k27me3", "nair", "persistent53")])
+missing_files <- required_files[!file.exists(required_files)]
+if (length(missing_files)) {
+  stop(
+    "Required input file(s) missing. Copy the files into the repository folders shown in Section 1:\\n",
+    paste(missing_files, collapse = "\\n")
+  )
+}
+
+cat("Project root:", project_root, "\\n")
+cat("Required inputs found:", length(required_files), "\\n")
+cat("Optional H3K27ac movement file present:", file.exists(files$k27ac), "\\n")
+```
+
+# 2. Load temporal Chen expression matrix
+
+The Chen dataset is GSE67462. The supplied matrix contains gene-level mean expression for d0, d1, d3, d5, d7, d11, d15, d18 and iPSC. The iPSC column is a terminal reference state, not another OSKM exposure day.
+
+```{r load-expression}
+expr <- fread(files$expression, data.table = FALSE, check.names = FALSE)
+if (!"SYMBOL" %in% names(expr)) {
+  stop("Expression matrix must contain a SYMBOL column.")
+}
+time_cols <- c("d0", "d1", "d3", "d5", "d7", "d11", "d15", "d18", "iPSC")
+missing_time_cols <- setdiff(time_cols, names(expr))
+if (length(missing_time_cols)) {
+  stop("Expression matrix is missing: ", paste(missing_time_cols, collapse = ", "))
+}
+expr <- expr %>%
+  mutate(SYMBOL = toupper(trimws(as.character(SYMBOL)))) %>%
+  filter(!is.na(SYMBOL), SYMBOL != "") %>%
+  distinct(SYMBOL, .keep_all = TRUE)
+
+expr_long <- expr %>%
+  select(SYMBOL, all_of(time_cols)) %>%
+  pivot_longer(-SYMBOL, names_to = "stage", values_to = "expression") %>%
+  mutate(stage = factor(stage, levels = time_cols))
+
+write_tsv(expr, file.path(table_dir, "Chen_gene_expression_all_stages.tsv"))
+```
+
+## 2.1 Global expression overview
+
+```{r expression-overview, fig.width=9, fig.height=6}
+expr_variability <- expr %>%
+  mutate(sd_temporal = apply(select(., all_of(time_cols[1:8])), 1, sd, na.rm = TRUE)) %>%
+  arrange(desc(sd_temporal))
+
+top_variable <- head(expr_variability$SYMBOL, 50)
+heat_data <- expr %>%
+  filter(SYMBOL %in% top_variable) %>%
+  select(SYMBOL, all_of(time_cols[1:8])) %>%
+  column_to_rownames("SYMBOL") %>%
+  as.matrix()
+
+heat_z <- t(scale(t(heat_data)))
+heat_z[!is.finite(heat_z)] <- 0
+pheatmap(
+  heat_z,
+  cluster_rows = TRUE,
+  cluster_cols = FALSE,
+  main = "Top 50 temporally variable Chen genes",
+  fontsize_row = 6,
+  filename = file.path(fig_dir, "Chen_top50_temporal_expression_heatmap.png"),
+  width = 8, height = 10
+)
+```
+
+# 3. Load and summarize H3K27me3 boundary movement
+
+The input is the previously generated reciprocal-matching movement table. It contains the matched edge coordinates, displacement, movement class, transition and edge orientation. The movement classes are stationary, expansion and contraction.
+
+The analysis uses the existing classifications; it does not re-call peaks or re-match boundaries.
+
+```{r load-k27me3}
+k27me3 <- fread(files$k27me3, data.table = FALSE, check.names = FALSE)
+required_boundary_cols <- c(
+  "chrom_day1", "coordinate_day1", "chrom_day2", "coordinate_day2",
+  "distance", "delta", "classification", "transition", "orientation"
+)
+if (!all(required_boundary_cols %in% names(k27me3))) {
+  stop(
+    "H3K27me3 movement table has unexpected columns. Required: ",
+    paste(required_boundary_cols, collapse = ", ")
+  )
+}
+
+k27me3 <- k27me3 %>%
+  mutate(
+    transition = as.character(transition),
+    classification = tolower(as.character(classification)),
+    orientation = tolower(as.character(orientation))
+  ) %>%
+  filter(classification %in% c("stationary", "expansion", "contraction"))
+
+transition_order <- c(
+  "d0_d1", "d1_d3", "d3_d5", "d5_d7",
+  "d7_d11", "d11_d15", "d15_d18"
+)
+transition_labels <- c(
+  d0_d1 = "d0 → d1", d1_d3 = "d1 → d3",
+  d3_d5 = "d3 → d5", d5_d7 = "d5 → d7",
+  d7_d11 = "d7 → d11", d11_d15 = "d11 → d15",
+  d15_d18 = "d15 → d18"
+)
+
+k27me3 <- k27me3 %>%
+  filter(transition %in% transition_order) %>%
+  mutate(transition = factor(transition, levels = transition_order))
+
+k27me3_summary <- k27me3 %>%
+  count(transition, classification, name = "n") %>%
+  group_by(transition) %>%
+  mutate(
+    total_edges = sum(n),
+    percent_all_edges = 100 * n / total_edges
+  ) %>%
+  ungroup()
+
+k27me3_expansion_fraction <- k27me3 %>%
+  filter(classification != "stationary") %>%
+  group_by(transition) %>%
+  summarise(
+    moving_edges = n(),
+    expansion_edges = sum(classification == "expansion"),
+    contraction_edges = sum(classification == "contraction"),
+    expansion_fraction = expansion_edges / moving_edges,
+    .groups = "drop"
+  )
+
+write_csv(k27me3_summary, file.path(table_dir, "H3K27me3_boundary_movement_counts.csv"))
+write_csv(k27me3_expansion_fraction,
+          file.path(table_dir, "H3K27me3_expansion_fraction_nonstationary.csv"))
+
+# Sanity check against the previously verified d0->d1 values.
+d0d1_check <- k27me3 %>%
+  filter(as.character(transition) == "d0_d1") %>%
+  count(classification, name = "n")
+print(d0d1_check)
+```
+
+## 3.1 Boundary movement plot
+
+```{r k27me3-plot, fig.width=9, fig.height=5}
+p_k27me3 <- ggplot(
+  k27me3_summary,
+  aes(x = transition, y = percent_all_edges, fill = classification)
+) +
+  geom_col(position = "stack", color = "white", linewidth = 0.2) +
+  scale_x_discrete(labels = transition_labels) +
+  labs(
+    title = "H3K27me3 domain-boundary movement across OSKM reprogramming",
+    x = "Adjacent time points",
+    y = "Matched edges (%)",
+    fill = "Boundary movement"
+  ) +
+  theme_bw(base_size = 11) +
+  theme(axis.text.x = element_text(angle = 35, hjust = 1))
+print(p_k27me3)
+ggsave(file.path(fig_dir, "H3K27me3_boundary_movement.png"),
+       p_k27me3, width = 9, height = 5, dpi = 300)
+```
+
+## 3.2 Three temporal regimes used in this project
+
+The phase grouping below follows the project's current interpretation of the temporal boundary-movement profile:
+
+- Early contraction: d0→d1 and d1→d3
+- Intermediate expansion: d3→d5, d5→d7 and d7→d11
+- Late contraction: d11→d15 and d15→d18
+
+This is an analysis grouping of adjacent transitions, not a new statistical segmentation algorithm.
+
+```{r define-phases}
+phase_map <- tibble(
+  transition = c(
+    "d0_d1", "d1_d3",
+    "d3_d5", "d5_d7", "d7_d11",
+    "d11_d15", "d15_d18"
+  ),
+  phase = c(
+    "Early contraction", "Early contraction",
+    "Intermediate expansion", "Intermediate expansion", "Intermediate expansion",
+    "Late contraction", "Late contraction"
+  )
+)
+
+phase_boundary_summary <- k27me3 %>%
+  mutate(transition = as.character(transition)) %>%
+  left_join(phase_map, by = "transition") %>%
+  filter(!is.na(phase)) %>%
+  count(phase, classification, name = "n") %>%
+  group_by(phase) %>%
+  mutate(percent = 100 * n / sum(n)) %>%
+  ungroup()
+
+write_csv(phase_boundary_summary,
+          file.path(table_dir, "H3K27me3_three_phase_boundary_summary.csv"))
+```
+
+# 4. Phase-specific differential-expression results
+
+The input DEG table contains the seven adjacent contrasts and columns for gene symbol, log fold change, p-value and adjusted p-value. Here, phase-specific gene lists are formed by combining significant genes across the transitions assigned to each phase. A gene can appear in more than one phase. Within each phase and direction, duplicate symbols are collapsed using the smallest adjusted p-value.
+
+For the primary output, significance is defined as adjusted p-value < 0.05. This threshold is configurable below.
+
+```{r load-degs}
+deg <- fread(files$deg, data.table = FALSE, check.names = FALSE)
+deg_required <- c("contrast", "symbol", "logFC", "P.Value", "adj.P.Val", "direction")
+if (!all(deg_required %in% names(deg))) {
+  stop("DEG table must contain: ", paste(deg_required, collapse = ", "))
+}
+
+contrast_map <- tibble(
+  contrast = c(
+    "d1_vs_d0", "d3_vs_d1", "d5_vs_d3", "d7_vs_d5",
+    "d11_vs_d7", "d15_vs_d11", "d18_vs_d15"
+  ),
+  transition = c(
+    "d0_d1", "d1_d3", "d3_d5", "d5_d7",
+    "d7_d11", "d11_d15", "d15_d18"
+  )
+)
+
+FDR_CUTOFF <- 0.05
+
+deg <- deg %>%
+  mutate(
+    contrast = as.character(contrast),
+    symbol = toupper(trimws(as.character(symbol))),
+    direction = case_when(
+      logFC > 0 ~ "Up",
+      logFC < 0 ~ "Down",
+      TRUE ~ as.character(direction)
+    )
+  ) %>%
+  left_join(contrast_map, by = "contrast") %>%
+  left_join(phase_map, by = "transition") %>%
+  filter(!is.na(phase), !is.na(symbol), symbol != "")
+
+deg_sig <- deg %>%
+  filter(!is.na(adj.P.Val), adj.P.Val < FDR_CUTOFF)
+
+phase_degs <- deg_sig %>%
+  group_by(phase, direction, symbol) %>%
+  slice_min(order_by = adj.P.Val, n = 1, with_ties = FALSE) %>%
+  ungroup()
+
+phase_deg_counts <- phase_degs %>%
+  count(phase, direction, name = "n_genes")
+
+write_csv(phase_degs, file.path(table_dir, "phase_specific_DEGs_FDR05.csv"))
+write_csv(phase_deg_counts, file.path(table_dir, "phase_specific_DEG_counts.csv"))
+
+print(phase_deg_counts)
+```
+
+# 5. GO Biological Process enrichment
+
+GO enrichment is run separately for upregulated and downregulated genes in each phase. The background is the set of unique gene symbols represented in the supplied DEG table. This is an over-representation analysis, not a ranked-gene GSEA.
+
+```{r go-enrichment}
+gene_universe <- unique(na.omit(deg$symbol))
+
+run_go <- function(gene_symbols, universe_symbols) {
+  gene_symbols <- unique(gene_symbols)
+  if (length(gene_symbols) < 5) return(NULL)
+
+  gene_ids <- bitr(
+    gene_symbols, fromType = "SYMBOL", toType = "ENTREZID",
+    OrgDb = org.Mm.eg.db
+  )
+  universe_ids <- bitr(
+    universe_symbols, fromType = "SYMBOL", toType = "ENTREZID",
+    OrgDb = org.Mm.eg.db
+  )
+
+  if (is.null(gene_ids) || nrow(gene_ids) < 5) return(NULL)
+
+  enrichGO(
+    gene = unique(gene_ids$ENTREZID),
+    universe = unique(universe_ids$ENTREZID),
+    OrgDb = org.Mm.eg.db,
+    keyType = "ENTREZID",
+    ont = "BP",
+    pAdjustMethod = "BH",
+    pvalueCutoff = 1,
+    qvalueCutoff = 1,
+    readable = TRUE
+  )
+}
+
+go_results <- list()
+for (ph in unique(phase_degs$phase)) {
+  for (dr in c("Up", "Down")) {
+    genes_now <- phase_degs %>%
+      filter(phase == ph, direction == dr) %>%
+      pull(symbol)
+    go_obj <- run_go(genes_now, gene_universe)
+    if (!is.null(go_obj) && nrow(as.data.frame(go_obj)) > 0) {
+      go_df <- as.data.frame(go_obj) %>%
+        mutate(phase = ph, direction = dr)
+      go_results[[paste(ph, dr, sep = "_")]] <- go_df
+    }
+  }
+}
+
+go_table <- bind_rows(go_results)
+if (nrow(go_table)) {
+  write_csv(go_table, file.path(table_dir, "GO_BP_phase_direction_all_terms.csv"))
+} else {
+  warning("No GO terms returned. Check gene mapping and DEG significance threshold.")
+}
+```
+
+## 5.1 GO summary figure
+
+```{r go-plot, fig.width=11, fig.height=8}
+if (nrow(go_table)) {
+  go_plot_data <- go_table %>%
+    group_by(phase, direction) %>%
+    arrange(p.adjust, .by_group = TRUE) %>%
+    slice_head(n = 8) %>%
+    ungroup() %>%
+    mutate(
+      phase_direction = paste(phase, direction, sep = " | "),
+      Description = str_wrap(Description, width = 38),
+      neglog10FDR = -log10(pmax(p.adjust, 1e-300))
+    )
+
+  p_go <- ggplot(
+    go_plot_data,
+    aes(x = neglog10FDR, y = fct_reorder(Description, neglog10FDR),
+        fill = direction)
+  ) +
+    geom_col() +
+    facet_grid(phase ~ direction, scales = "free_y", space = "free_y") +
+    labs(
+      title = "GO Biological Process enrichment across chromatin-remodeling phases",
+      x = expression(-log[10]("BH-adjusted p-value")),
+      y = NULL,
+      fill = "DEG direction"
+    ) +
+    theme_bw(base_size = 9) +
+    theme(strip.text = element_text(face = "bold"))
+  print(p_go)
+  ggsave(file.path(fig_dir, "GO_BP_three_phase_enrichment.png"),
+         p_go, width = 12, height = 9, dpi = 300)
+}
+```
+
+# 6. Nair regulatory elements and the 53 human persistent-rejuvenation genes
+
+The supplied high-confidence Nair file has six tab-separated fields:
+
+1. `chrom:start-end`
+2. linked gene symbol
+3. correlation
+4. p-value
+5. VarQATAC
+6. VarQRNA
+
+The file is used as supplied. The exact filtering threshold used to create the high-confidence subset was not independently reconstructed here, so the notebook does not claim to reproduce that upstream filtering step.
+
+```{r load-nair}
+nair_raw <- fread(files$nair, header = FALSE, sep = "\t",
+                  data.table = FALSE, fill = TRUE)
+if (ncol(nair_raw) < 6) stop("Nair high-confidence file must have at least 6 columns.")
+
+nair <- tibble(
+  coordinate = as.character(nair_raw[[1]]),
+  gene = toupper(trimws(as.character(nair_raw[[2]]))),
+  correlation = suppressWarnings(as.numeric(nair_raw[[3]])),
+  p_value = suppressWarnings(as.numeric(nair_raw[[4]])),
+  VarQATAC = suppressWarnings(as.numeric(nair_raw[[5]])),
+  VarQRNA = suppressWarnings(as.numeric(nair_raw[[6]]))
+) %>%
+  mutate(
+    chrom = str_extract(coordinate, "^[^:]+"),
+    start = suppressWarnings(as.numeric(str_extract(coordinate, "(?<=:)[0-9]+"))),
+    end = suppressWarnings(as.numeric(str_extract(coordinate, "(?<=-)[0-9]+$")))
+  ) %>%
+  filter(!is.na(gene), gene != "", !is.na(chrom), !is.na(start), !is.na(end))
+
+human53 <- fread(files$persistent53, data.table = FALSE)
+if (!"gene" %in% names(human53)) {
+  # The uploaded table's first column is the gene symbol.
+  names(human53)[1] <- "gene"
+}
+human53 <- human53 %>%
+  mutate(gene = toupper(trimws(as.character(gene)))) %>%
+  filter(!is.na(gene), gene != "") %>%
+  distinct(gene, .keep_all = TRUE)
+
+nair_53 <- nair %>% semi_join(human53, by = "gene")
+nair_gene_counts <- nair_53 %>%
+  count(gene, name = "n_highconfidence_elements") %>%
+  arrange(desc(n_highconfidence_elements))
+
+nair_coverage <- tibble(
+  n_persistent_genes = nrow(human53),
+  n_genes_with_nair_elements = n_distinct(nair_53$gene),
+  n_highconfidence_elements = nrow(nair_53)
+)
+
+write_csv(nair_53, file.path(table_dir, "Nair_elements_for_persistent53.csv"))
+write_csv(nair_gene_counts, file.path(table_dir, "Nair_element_counts_per_persistent_gene.csv"))
+write_csv(nair_coverage, file.path(table_dir, "Nair_53_gene_coverage_summary.csv"))
+
+print(nair_coverage)
+```
+
+```{r nair-count-plot, fig.width=9, fig.height=8}
+p_nair <- ggplot(
+  nair_gene_counts,
+  aes(x = n_highconfidence_elements,
+      y = fct_reorder(gene, n_highconfidence_elements))
+) +
+  geom_col(fill = "grey35") +
+  labs(
+    title = "High-confidence Nair regulatory elements per persistent-rejuvenation gene",
+    x = "Number of regulatory elements",
+    y = "Gene"
+  ) +
+  theme_bw(base_size = 9)
+print(p_nair)
+ggsave(file.path(fig_dir, "Nair_elements_per_persistent_gene.png"),
+       p_nair, width = 8, height = 9, dpi = 300)
+```
+
+# 7. Existing Nair-to-boundary candidate summary
+
+A previously generated candidate-comparison table is included if present. It reports the d11→d15 candidate-gene summary from the earlier analysis. The notebook preserves these as supplied results; it does not recalculate element-to-boundary distances because the full coordinate-matched H3K27ac boundary input and coordinate-build metadata are not part of the required inputs above.
+
+```{r candidate-summary}
+if (file.exists(files$candidate)) {
+  candidate_table <- fread(files$candidate, data.table = FALSE)
+  write_csv(candidate_table,
+            file.path(table_dir, "d11_d15_Nair_boundary_candidate_summary.csv"))
+  print(candidate_table)
+} else {
+  message("Optional candidate-comparison CSV not found; skipping this section.")
+}
+```
+
+**Coordinate compatibility warning:** genomic distance calculations are only valid when regulatory-element and chromatin-boundary coordinates refer to the same species and genome assembly. The Nair regulatory-element coordinates and Chen mouse chromatin coordinates must not be directly compared unless their species/build compatibility has been established or an explicit orthology/liftover procedure has been applied. Gene-symbol overlap alone does not establish coordinate compatibility.
+
+# 8. Optional H3K27ac boundary movement
+
+If `H3K27ac_boundary_movement_ALL_TRANSITIONS.tsv` is placed in `data/boundary_movement/`, this section summarizes it using the same schema as the H3K27me3 file.
+
+```{r optional-k27ac}
+if (file.exists(files$k27ac)) {
+  k27ac <- fread(files$k27ac, data.table = FALSE, check.names = FALSE)
+  if (!all(required_boundary_cols %in% names(k27ac))) {
+    stop("Optional H3K27ac file does not have the standardized boundary-movement schema.")
+  }
+
+  k27ac_summary <- k27ac %>%
+    mutate(
+      transition = as.character(transition),
+      classification = tolower(as.character(classification))
+    ) %>%
+    filter(transition %in% transition_order,
+           classification %in% c("stationary", "expansion", "contraction")) %>%
+    count(transition, classification, name = "n") %>%
+    group_by(transition) %>%
+    mutate(total_edges = sum(n), percent_all_edges = 100 * n / total_edges) %>%
+    ungroup()
+
+  write_csv(k27ac_summary,
+            file.path(table_dir, "H3K27ac_boundary_movement_counts.csv"))
+
+  p_k27ac <- ggplot(
+    k27ac_summary,
+    aes(x = factor(transition, levels = transition_order),
+        y = percent_all_edges, fill = classification)
+  ) +
+    geom_col() +
+    scale_x_discrete(labels = transition_labels) +
+    labs(title = "H3K27ac boundary movement across OSKM reprogramming",
+         x = "Adjacent time points", y = "Matched edges (%)",
+         fill = "Boundary movement") +
+    theme_bw(base_size = 11) +
+    theme(axis.text.x = element_text(angle = 35, hjust = 1))
+  print(p_k27ac)
+  ggsave(file.path(fig_dir, "H3K27ac_boundary_movement.png"),
+         p_k27ac, width = 9, height = 5, dpi = 300)
+} else {
+  message("H3K27ac movement file not supplied. H3K27ac section skipped.")
+}
+```
+
+# 9. Reproducibility record
+
+```{r reproducibility}
+input_manifest <- tibble(
+  input_name = names(files),
+  path = unlist(files),
+  exists = file.exists(unlist(files)),
+  size_bytes = ifelse(file.exists(unlist(files)),
+                      file.info(unlist(files))$size, NA_real_)
+)
+write_csv(input_manifest, file.path(table_dir, "input_file_manifest.csv"))
+
+capture.output(sessionInfo(),
+               file = file.path(results_dir, "sessionInfo.txt"))
+
+cat("Analysis complete. Results saved under:", results_dir, "\\n")
+print(input_manifest)
+```
+
+# 10. Interpretation and limitations
+
+- Boundary movement classifications are taken from the supplied reciprocal-matching table; the raw ChIP-seq reads and peak-calling steps are not rerun in this notebook.
+- Phase-specific DEG lists are unions of significant genes across the transitions assigned to each phase. A gene may occur in more than one phase.
+- GO Biological Process enrichment uses over-representation analysis with BH correction and the supplied DEG-table gene universe.
+- The Nair high-confidence regulatory-element subset is used as provided; its original confidence-filtering rule is not reconstructed here.
+- The d11→d15 candidate table is included as a previously generated result. It should be treated as a candidate association, not evidence of causal regulation.
+- Human persistent-rejuvenation genes and mouse Chen DEGs are kept as separate species-specific analyses until a documented orthology mapping is performed.
+- Genomic distance between regulatory elements and boundaries must not be calculated unless species and genome assembly are compatible.
+- The expression matrix contains stage means. It is suitable for temporal expression visualization but not for re-estimating replicate-level differential expression.
+- Results are associative and do not establish that boundary movement causes rejuvenation or transcriptional change.
+
