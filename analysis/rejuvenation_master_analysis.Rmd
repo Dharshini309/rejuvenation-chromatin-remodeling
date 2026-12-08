@@ -104,7 +104,7 @@ files <- list(
   persistent53 = file.path(data_dir, "persistent_53_genes.csv")
 )
 
-required_files <- unlist(files[c("expression", "deg", "k27me3", "nair", "persistent53")])
+required_files <- unlist(files[c("expression", "deg", "nair", "persistent53")])
 missing_files <- required_files[!file.exists(required_files)]
 if (length(missing_files)) {
   stop(
