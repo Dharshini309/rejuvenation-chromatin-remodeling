@@ -76,3 +76,11 @@ These are project-defined groupings of adjacent transitions, not an independentl
 ## AI use documentation
 
 See [docs/AI_implementation_plan.md](docs/AI_implementation_plan.md). Add any required prompt/chat-history export according to the course instructions before submission.
+
+## Project notes and handoff documents
+
+- [Day 10 age-reversal selection rationale](docs/day10_age_reversal_choice.md)
+- [Final-project writeup draft — text companion](docs/BIOM5350_final_project_writeup_draft_text_companion.md)
+- [Broader rejuvenation workflow — text companion](docs/rejuvenation_workflow_text_companion.md)
+- [Reference datasets and source-paper links](docs/reference_datasets.md)
+- [Uploaded asset inventory and remaining gaps](docs/project_asset_inventory.md)
