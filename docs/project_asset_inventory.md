@@ -8,11 +8,15 @@ Checked against the saved `rejuvenation` project library and the public GitHub r
 - `analysis/supplementary/Chen_H3K27me3_50kb_boundary_expression.Rmd`
 - `docs/AI_implementation_plan.md`
 - `docs/day10_age_reversal_choice.md`
+- `docs/persistent_rejuvenation_pedagogical_slides_summary.md`
 - `docs/reference_datasets.md`
+- `docs/BIOM5350_final_project_writeup_draft_text_companion.md`
+- `docs/rejuvenation_workflow_text_companion.md`
+- `docs/project_asset_inventory.md`
 - `data/nair_regulatory_elements/Nair_53genes_all.txt`
 - `data/nair_regulatory_elements/regulatory_peaks_53.txt`
 
-The main analysis notebook was updated so that it runs without the boundary-movement TSV and skips that optional section until the table is added. The README was revised to describe the Day 10 gene-selection logic and the distinction between human persistent-rejuvenation and mouse Chen analyses.
+The master R Markdown notebook was updated so it can run the committed expression/DEG/Nair analyses without the boundary-movement TSV. It will skip the boundary-movement section until that file is supplied. Output folders for figures and tables are present.
 
 ## Already present in the repository before this update
 
@@ -23,7 +27,7 @@ The main analysis notebook was updated so that it runs without the boundary-move
 - Nair high-confidence 53-gene regulatory-element table (`Nair_53_highconfidence.txt`)
 - Master R Markdown notebook and root README
 
-## Files found in the project library but not binary-uploaded
+## Original files found but not binary-uploaded
 
 - `persistent_rejuvenation_pedagogical_slides (10).pdf`
 - `persistent_rejuvenation_analysis (12).pdf`
@@ -33,7 +37,7 @@ The main analysis notebook was updated so that it runs without the boundary-move
 - `H3K27me3_global_domain_analysis(1).pdf`
 - `Chen H3K27me3 domains: n, avgR, L (d0 to iPSC).pdf`
 
-The private project file store did not expose an authorized raw-byte export for these files during this session. They are therefore not represented as uploaded binaries, and no claim is made that they are in GitHub. Their contents informed the project documentation where the indexed text was available.
+The private project file store did not expose an authorized raw-byte export path for these originals during this session. Text companions were created for the final-project writeup and workflow notes, and a searchable summary was added for the pedagogical slide deck. These companions do not reproduce the original formatting or embedded figures.
 
 ## Larger source inputs not mirrored
 
@@ -45,4 +49,4 @@ The boundary-movement file is the immediate missing input for reproducing the fu
 
 ## Copyrighted source paper
 
-The eLife article PDF is not re-hosted in the public repository. Use the official article and DOI links in `docs/reference_datasets.md`. The repository contains the project's own analysis notes, not a mirror of the journal publication.
+The eLife article PDF is not re-hosted in the public repository. Use the official article and DOI links in `docs/reference_datasets.md`. The repository contains project analysis notes, not a mirror of the journal publication.
