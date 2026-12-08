@@ -172,118 +172,22 @@ pheatmap(
 )
 ```
 
-# 3. Load and summarize H3K27me3 boundary movement
+# 3. H3K27me3 boundary movement (optional input)
 
-The input is the previously generated reciprocal-matching movement table. It contains the matched edge coordinates, displacement, movement class, transition and edge orientation. The movement classes are stationary, expansion and contraction.
+The boundary-movement analysis uses a previously generated reciprocal-matching table. It does not re-call peaks or re-match boundaries. The table is retained in the working project files but is not currently committed to this GitHub repository; when available, place it at `data/H3K27me3_boundary_movement_ALL_TRANSITIONS.tsv`.
 
-The analysis uses the existing classifications; it does not re-call peaks or re-match boundaries.
+The phase map is defined independently of the optional table so the expression analysis can still run without the boundary file.
 
-```{r load-k27me3}
-k27me3 <- fread(files$k27me3, data.table = FALSE, check.names = FALSE)
-required_boundary_cols <- c(
-  "chrom_day1", "coordinate_day1", "chrom_day2", "coordinate_day2",
-  "distance", "delta", "classification", "transition", "orientation"
-)
-if (!all(required_boundary_cols %in% names(k27me3))) {
-  stop(
-    "H3K27me3 movement table has unexpected columns. Required: ",
-    paste(required_boundary_cols, collapse = ", ")
-  )
-}
-
-k27me3 <- k27me3 %>%
-  mutate(
-    transition = as.character(transition),
-    classification = tolower(as.character(classification)),
-    orientation = tolower(as.character(orientation))
-  ) %>%
-  filter(classification %in% c("stationary", "expansion", "contraction"))
-
-transition_order <- c(
-  "d0_d1", "d1_d3", "d3_d5", "d5_d7",
-  "d7_d11", "d11_d15", "d15_d18"
-)
+```{r boundary-movement}
+transition_order <- c("d0_d1", "d1_d3", "d3_d5", "d5_d7", "d7_d11", "d11_d15", "d15_d18")
 transition_labels <- c(
   d0_d1 = "d0 → d1", d1_d3 = "d1 → d3",
   d3_d5 = "d3 → d5", d5_d7 = "d5 → d7",
   d7_d11 = "d7 → d11", d11_d15 = "d11 → d15",
   d15_d18 = "d15 → d18"
 )
-
-k27me3 <- k27me3 %>%
-  filter(transition %in% transition_order) %>%
-  mutate(transition = factor(transition, levels = transition_order))
-
-k27me3_summary <- k27me3 %>%
-  count(transition, classification, name = "n") %>%
-  group_by(transition) %>%
-  mutate(
-    total_edges = sum(n),
-    percent_all_edges = 100 * n / total_edges
-  ) %>%
-  ungroup()
-
-k27me3_expansion_fraction <- k27me3 %>%
-  filter(classification != "stationary") %>%
-  group_by(transition) %>%
-  summarise(
-    moving_edges = n(),
-    expansion_edges = sum(classification == "expansion"),
-    contraction_edges = sum(classification == "contraction"),
-    expansion_fraction = expansion_edges / moving_edges,
-    .groups = "drop"
-  )
-
-write_csv(k27me3_summary, file.path(table_dir, "H3K27me3_boundary_movement_counts.csv"))
-write_csv(k27me3_expansion_fraction,
-          file.path(table_dir, "H3K27me3_expansion_fraction_nonstationary.csv"))
-
-# Sanity check against the previously verified d0->d1 values.
-d0d1_check <- k27me3 %>%
-  filter(as.character(transition) == "d0_d1") %>%
-  count(classification, name = "n")
-print(d0d1_check)
-```
-
-## 3.1 Boundary movement plot
-
-```{r k27me3-plot, fig.width=9, fig.height=5}
-p_k27me3 <- ggplot(
-  k27me3_summary,
-  aes(x = transition, y = percent_all_edges, fill = classification)
-) +
-  geom_col(position = "stack", color = "white", linewidth = 0.2) +
-  scale_x_discrete(labels = transition_labels) +
-  labs(
-    title = "H3K27me3 domain-boundary movement across OSKM reprogramming",
-    x = "Adjacent time points",
-    y = "Matched edges (%)",
-    fill = "Boundary movement"
-  ) +
-  theme_bw(base_size = 11) +
-  theme(axis.text.x = element_text(angle = 35, hjust = 1))
-print(p_k27me3)
-ggsave(file.path(fig_dir, "H3K27me3_boundary_movement.png"),
-       p_k27me3, width = 9, height = 5, dpi = 300)
-```
-
-## 3.2 Three temporal regimes used in this project
-
-The phase grouping below follows the project's current interpretation of the temporal boundary-movement profile:
-
-- Early contraction: d0→d1 and d1→d3
-- Intermediate expansion: d3→d5, d5→d7 and d7→d11
-- Late contraction: d11→d15 and d15→d18
-
-This is an analysis grouping of adjacent transitions, not a new statistical segmentation algorithm.
-
-```{r define-phases}
 phase_map <- tibble(
-  transition = c(
-    "d0_d1", "d1_d3",
-    "d3_d5", "d5_d7", "d7_d11",
-    "d11_d15", "d15_d18"
-  ),
+  transition = transition_order,
   phase = c(
     "Early contraction", "Early contraction",
     "Intermediate expansion", "Intermediate expansion", "Intermediate expansion",
@@ -291,17 +195,70 @@ phase_map <- tibble(
   )
 )
 
-phase_boundary_summary <- k27me3 %>%
-  mutate(transition = as.character(transition)) %>%
-  left_join(phase_map, by = "transition") %>%
-  filter(!is.na(phase)) %>%
-  count(phase, classification, name = "n") %>%
-  group_by(phase) %>%
-  mutate(percent = 100 * n / sum(n)) %>%
-  ungroup()
+if (file.exists(files$k27me3)) {
+  k27me3 <- fread(files$k27me3, data.table = FALSE, check.names = FALSE)
+  required_boundary_cols <- c(
+    "chrom_day1", "coordinate_day1", "chrom_day2", "coordinate_day2",
+    "distance", "delta", "classification", "transition", "orientation"
+  )
+  if (!all(required_boundary_cols %in% names(k27me3))) {
+    stop("H3K27me3 movement table has an unexpected schema.")
+  }
 
-write_csv(phase_boundary_summary,
-          file.path(table_dir, "H3K27me3_three_phase_boundary_summary.csv"))
+  k27me3 <- k27me3 %>%
+    mutate(
+      transition = as.character(transition),
+      classification = tolower(as.character(classification)),
+      orientation = tolower(as.character(orientation))
+    ) %>%
+    filter(transition %in% transition_order,
+           classification %in% c("stationary", "expansion", "contraction"))
+
+  k27me3_summary <- k27me3 %>%
+    count(transition, classification, name = "n") %>%
+    group_by(transition) %>%
+    mutate(total_edges = sum(n), percent_all_edges = 100 * n / total_edges) %>%
+    ungroup()
+
+  k27me3_expansion_fraction <- k27me3 %>%
+    filter(classification != "stationary") %>%
+    group_by(transition) %>%
+    summarise(
+      moving_edges = n(),
+      expansion_edges = sum(classification == "expansion"),
+      contraction_edges = sum(classification == "contraction"),
+      expansion_fraction = expansion_edges / moving_edges,
+      .groups = "drop"
+    )
+
+  write_csv(k27me3_summary, file.path(table_dir, "H3K27me3_boundary_movement_counts.csv"))
+  write_csv(k27me3_expansion_fraction,
+            file.path(table_dir, "H3K27me3_expansion_fraction_nonstationary.csv"))
+
+  p_k27me3 <- ggplot(k27me3_summary,
+                     aes(x = factor(transition, levels = transition_order),
+                         y = percent_all_edges, fill = classification)) +
+    geom_col(position = "stack", color = "white", linewidth = 0.2) +
+    scale_x_discrete(labels = transition_labels) +
+    labs(title = "H3K27me3 domain-boundary movement across OSKM reprogramming",
+         x = "Adjacent time points", y = "Matched edges (%)",
+         fill = "Boundary movement") +
+    theme_bw(base_size = 11) +
+    theme(axis.text.x = element_text(angle = 35, hjust = 1))
+  ggsave(file.path(fig_dir, "H3K27me3_boundary_movement.png"),
+         p_k27me3, width = 9, height = 5, dpi = 300)
+
+  phase_boundary_summary <- k27me3 %>%
+    left_join(phase_map, by = "transition") %>%
+    count(phase, classification, name = "n") %>%
+    group_by(phase) %>%
+    mutate(percent = 100 * n / sum(n)) %>%
+    ungroup()
+  write_csv(phase_boundary_summary,
+            file.path(table_dir, "H3K27me3_three_phase_boundary_summary.csv"))
+} else {
+  message("Optional H3K27me3 boundary-movement table not found; skipping boundary-movement summaries and plots.")
+}
 ```
 
 # 4. Phase-specific differential-expression gene sets
