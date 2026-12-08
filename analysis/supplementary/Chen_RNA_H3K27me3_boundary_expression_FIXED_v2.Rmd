@@ -1,0 +1,902 @@
+---
+title: "Chen RNA × H3K27me3 Boundary–Expression Analysis"
+output: html_notebook
+---
+
+# Purpose
+
+This notebook uses the files in:
+
+`~/Downloads/Chen_RNA/results/`
+
+The three required inputs are all in that same `results` folder:
+
+- `GSE67462_gene_expression_temporal_means.tsv`
+- `Chen_mouse_gene_coordinates.tsv`
+- `H3K27me3_boundary_movement_ALL_TRANSITIONS.tsv`
+
+The analysis connects:
+
+**Chen gene → genomic TSS → nearby H3K27me3 moving boundary → temporal RNA expression**
+
+Transitions are kept individually:
+
+`d0→d1`, `d1→d3`, `d3→d5`, `d5→d7`, `d7→d11`, `d11→d15`, `d15→d18`
+
+No Nair data are used.
+No biological phases are imposed in this notebook.
+No assumption is made that H3K27me3 expansion causes repression.
+
+---
+
+# 1. Packages
+
+```{r}
+library(data.table)
+library(ggplot2)
+```
+
+---
+
+# 2. Correct file path
+
+Your files are in:
+
+`/Users/shenoylabcommon/Downloads/Chen_RNA/results/`
+
+So use this exact path:
+
+```{r}
+results_dir <- path.expand(
+  "~/Downloads/Chen_RNA/results"
+)
+
+results_dir
+```
+
+---
+
+# 3. Define the three input files
+
+```{r}
+expression_file <- file.path(
+  results_dir,
+  "GSE67462_gene_expression_temporal_means.tsv"
+)
+
+gene_coordinate_file <- file.path(
+  results_dir,
+  "Chen_mouse_gene_coordinates.tsv"
+)
+
+boundary_file <- file.path(
+  results_dir,
+  "H3K27me3_boundary_movement_ALL_TRANSITIONS.tsv"
+)
+
+data.frame(
+  file = c(
+    expression_file,
+    gene_coordinate_file,
+    boundary_file
+  ),
+  exists = file.exists(
+    c(
+      expression_file,
+      gene_coordinate_file,
+      boundary_file
+    )
+  )
+)
+```
+
+You should see `TRUE` for all three files.
+
+Stop if anything is missing:
+
+```{r}
+required_files <- c(
+  expression_file,
+  gene_coordinate_file,
+  boundary_file
+)
+
+if (any(!file.exists(required_files))) {
+  stop(
+    "One or more required files are missing:\n",
+    paste(
+      required_files[!file.exists(required_files)],
+      collapse = "\n"
+    )
+  )
+}
+```
+
+---
+
+# 4. Read the Chen temporal expression data
+
+This is the expression file you confirmed:
+
+`GSE67462_gene_expression_temporal_means.tsv`
+
+It contains:
+
+`SYMBOL | d0 | d1 | d3 | d5 | d7 | d11 | d15 | d18 | iPSC`
+
+```{r}
+expr <- fread(expression_file)
+
+dim(expr)
+names(expr)
+head(expr)
+```
+
+Check the expected temporal columns:
+
+```{r}
+expression_days <- c(
+  "d0",
+  "d1",
+  "d3",
+  "d5",
+  "d7",
+  "d11",
+  "d15",
+  "d18",
+  "iPSC"
+)
+
+missing_expression <- setdiff(
+  expression_days,
+  names(expr)
+)
+
+if (length(missing_expression) > 0) {
+  stop(
+    "Missing expression columns: ",
+    paste(
+      missing_expression,
+      collapse = ", "
+    )
+  )
+}
+```
+
+Clean the gene table:
+
+```{r}
+expr <- expr[
+  !is.na(SYMBOL) &
+    SYMBOL != ""
+]
+
+expr <- unique(
+  expr,
+  by = "SYMBOL"
+)
+
+expr_temporal <- expr[
+  ,
+  c("SYMBOL", expression_days),
+  with = FALSE
+]
+
+dim(expr_temporal)
+head(expr_temporal)
+```
+
+---
+
+# 5. Read the Chen mouse gene-coordinate file
+
+```{r}
+gene_coords <- fread(
+  gene_coordinate_file
+)
+
+dim(gene_coords)
+names(gene_coords)
+head(gene_coords)
+```
+
+Expected columns:
+
+```text
+SYMBOL
+ENSEMBL
+chrom
+TSS
+strand
+```
+
+Check them:
+
+```{r}
+required_coordinate_columns <- c(
+  "SYMBOL",
+  "ENSEMBL",
+  "chrom",
+  "TSS",
+  "strand"
+)
+
+missing_coordinate_columns <- setdiff(
+  required_coordinate_columns,
+  names(gene_coords)
+)
+
+if (length(missing_coordinate_columns) > 0) {
+  stop(
+    "Missing coordinate columns: ",
+    paste(
+      missing_coordinate_columns,
+      collapse = ", "
+    )
+  )
+}
+```
+
+---
+
+# 6. Match Chen expression genes to genomic coordinates
+
+The common identifier is `SYMBOL`.
+
+```{r}
+gene_expression <- merge(
+  gene_coords,
+  expr_temporal,
+  by = "SYMBOL",
+  all = FALSE
+)
+
+dim(gene_expression)
+head(gene_expression)
+```
+
+Report the matching:
+
+```{r}
+cat(
+  "Genes in expression file:",
+  nrow(expr_temporal),
+  "\n"
+)
+
+cat(
+  "Genes in coordinate file:",
+  nrow(gene_coords),
+  "\n"
+)
+
+cat(
+  "Genes successfully matched:",
+  nrow(gene_expression),
+  "\n"
+)
+```
+
+Save the combined gene-expression-coordinate table:
+
+```{r}
+fwrite(
+  gene_expression,
+  file.path(
+    results_dir,
+    "Chen_gene_expression_with_coordinates.tsv"
+  ),
+  sep = "\t"
+)
+```
+
+---
+
+# 7. Read the H3K27me3 boundary-movement file
+
+```{r}
+boundaries <- fread(
+  boundary_file
+)
+
+dim(boundaries)
+names(boundaries)
+head(boundaries)
+```
+
+Expected columns:
+
+```text
+chrom_day1
+coordinate_day1
+chrom_day2
+coordinate_day2
+distance
+delta
+classification
+transition
+orientation
+```
+
+---
+
+# 8. Verify the H3K27me3 transitions
+
+```{r}
+transition_order <- c(
+  "d0_d1",
+  "d1_d3",
+  "d3_d5",
+  "d5_d7",
+  "d7_d11",
+  "d11_d15",
+  "d15_d18"
+)
+
+boundaries[
+  ,
+  transition := factor(
+    transition,
+    levels = transition_order
+  )
+]
+
+boundaries[
+  ,
+  .(
+    n = .N,
+    stationary =
+      sum(classification == "stationary"),
+    expansion =
+      sum(classification == "expansion"),
+    contraction =
+      sum(classification == "contraction")
+  ),
+  by = transition
+]
+```
+
+---
+
+# 9. Create the boundary coordinate table
+
+For each matched boundary, we use its coordinate at the **start of the transition**.
+
+For example:
+
+`d0_d1` uses the d0 boundary coordinate.
+
+`d1_d3` uses the d1 boundary coordinate.
+
+This lets us ask:
+
+> How close was the gene's TSS to the H3K27me3 boundary before that boundary moved?
+
+```{r}
+boundary_start <- boundaries[
+  ,
+  .(
+    chrom = chrom_day1,
+    boundary_position = coordinate_day1,
+    transition = as.character(transition),
+    orientation,
+    classification,
+    boundary_end_position = coordinate_day2,
+    distance,
+    delta
+  )
+]
+
+head(boundary_start)
+```
+
+---
+
+# 10. Find the nearest H3K27me3 boundary to every Chen gene
+
+The coordinate available in your Chen gene-coordinate file is the TSS.
+
+Therefore, this section is specifically a:
+
+**TSS-to-H3K27me3-boundary analysis.**
+
+It is NOT a claim that TSS represents all regulatory elements.
+
+The maximum distance is 250 kb.
+
+```{r}
+max_gene_boundary_distance <- 250000
+```
+
+Function:
+
+```{r}
+find_nearest_boundary <- function(
+    genes,
+    boundary_table,
+    transition_name,
+    max_distance = 250000
+) {
+
+  g <- genes[
+    ,
+    .(
+      SYMBOL,
+      ENSEMBL,
+      chrom,
+      TSS
+    )
+  ]
+
+  b <- boundary_table[
+    transition == transition_name
+  ]
+
+  if (nrow(b) == 0) {
+    return(NULL)
+  }
+
+  results <- vector(
+    "list",
+    nrow(g)
+  )
+
+  for (i in seq_len(nrow(g))) {
+
+    same_chr <- b[
+      chrom == g$chrom[i]
+    ]
+
+    if (nrow(same_chr) == 0) {
+      results[[i]] <- NULL
+      next
+    }
+
+    distances <- abs(
+      same_chr$boundary_position -
+        g$TSS[i]
+    )
+
+    nearest_index <- which.min(
+      distances
+    )
+
+    nearest_distance <- distances[
+      nearest_index
+    ]
+
+    if (
+      nearest_distance <= max_distance
+    ) {
+
+      results[[i]] <- data.table(
+        SYMBOL = g$SYMBOL[i],
+        ENSEMBL = g$ENSEMBL[i],
+        gene_chrom = g$chrom[i],
+        TSS = g$TSS[i],
+        transition = transition_name,
+        boundary_position =
+          same_chr$boundary_position[
+            nearest_index
+          ],
+        boundary_orientation =
+          same_chr$orientation[
+            nearest_index
+          ],
+        boundary_classification =
+          same_chr$classification[
+            nearest_index
+          ],
+        boundary_distance_bp =
+          nearest_distance,
+        boundary_distance_kb =
+          nearest_distance / 1000,
+        boundary_delta =
+          same_chr$delta[
+            nearest_index
+          ]
+      )
+
+    } else {
+
+      results[[i]] <- NULL
+    }
+  }
+
+  rbindlist(
+    results,
+    use.names = TRUE,
+    fill = TRUE
+  )
+}
+```
+
+Run across all transitions:
+
+```{r}
+gene_boundary_matches <- rbindlist(
+  lapply(
+    transition_order,
+    function(x) {
+      find_nearest_boundary(
+        gene_expression,
+        boundary_start,
+        x,
+        max_distance =
+          max_gene_boundary_distance
+      )
+    }
+  ),
+  use.names = TRUE,
+  fill = TRUE
+)
+
+gene_boundary_matches[
+  ,
+  transition := as.character(transition)
+]
+
+dim(gene_boundary_matches)
+head(gene_boundary_matches)
+```
+
+---
+
+# 11. Add temporal expression to every gene-boundary match
+
+For each transition:
+
+```text
+d0_d1   → d0 expression and d1 expression
+d1_d3   → d1 expression and d3 expression
+d3_d5   → d3 expression and d5 expression
+d5_d7   → d5 expression and d7 expression
+d7_d11  → d7 expression and d11 expression
+d11_d15 → d11 expression and d15 expression
+d15_d18 → d15 expression and d18 expression
+```
+
+```{r}
+get_expression_change <- function(
+    matches,
+    expression_table
+) {
+
+  out <- copy(matches)
+
+  out[
+    ,
+    `:=`(
+      expression_day1 = NA_real_,
+      expression_day2 = NA_real_,
+      expression_change = NA_real_
+    )
+  ]
+
+  for (i in seq_len(nrow(out))) {
+
+    gene <- out$SYMBOL[i]
+    tr <- as.character(out$transition[i])
+
+    days <- strsplit(
+      tr,
+      "_",
+      fixed = TRUE
+    )[[1]]
+
+    day1 <- days[1]
+    day2 <- days[2]
+
+    expression_row <- expression_table[
+      SYMBOL == gene
+    ]
+
+    if (nrow(expression_row) == 1) {
+
+      value1 <- expression_row[[day1]][1]
+
+      value2 <- expression_row[[day2]][1]
+
+      out$expression_day1[i] <-
+        value1
+
+      out$expression_day2[i] <-
+        value2
+
+      out$expression_change[i] <-
+        value2 - value1
+    }
+  }
+
+  out
+}
+```
+
+Run it:
+
+```{r}
+gene_boundary_expression <-
+  get_expression_change(
+    gene_boundary_matches,
+    expr_temporal
+  )
+```
+
+Check:
+
+```{r}
+head(
+  gene_boundary_expression
+)
+```
+
+---
+
+# 12. Final gene–boundary–expression table
+
+```{r}
+setcolorder(
+  gene_boundary_expression,
+  c(
+    "SYMBOL",
+    "ENSEMBL",
+    "gene_chrom",
+    "TSS",
+    "transition",
+    "boundary_position",
+    "boundary_orientation",
+    "boundary_classification",
+    "boundary_distance_bp",
+    "boundary_distance_kb",
+    "boundary_delta",
+    "expression_day1",
+    "expression_day2",
+    "expression_change"
+  )
+)
+```
+
+Save:
+
+```{r}
+gene_boundary_output <- file.path(
+  results_dir,
+  "Chen_gene_H3K27me3_boundary_expression.tsv"
+)
+
+fwrite(
+  gene_boundary_expression,
+  gene_boundary_output,
+  sep = "\t"
+)
+
+gene_boundary_output
+```
+
+---
+
+# 13. How many genes have a nearby boundary?
+
+```{r}
+gene_boundary_counts <- gene_boundary_expression[
+  ,
+  .(
+    n_gene_boundary_matches =
+      uniqueN(SYMBOL),
+    n_boundary_observations =
+      .N
+  ),
+  by = transition
+]
+
+gene_boundary_counts
+```
+
+---
+
+# 14. Boundary classification summary
+
+```{r}
+boundary_class_summary <- gene_boundary_expression[
+  ,
+  .(
+    n_genes =
+      uniqueN(SYMBOL),
+    median_distance_kb =
+      median(
+        boundary_distance_kb,
+        na.rm = TRUE
+      ),
+    mean_expression_change =
+      mean(
+        expression_change,
+        na.rm = TRUE
+      ),
+    median_expression_change =
+      median(
+        expression_change,
+        na.rm = TRUE
+      )
+  ),
+  by = .(
+    transition,
+    boundary_classification
+  )
+]
+
+boundary_class_summary
+```
+
+---
+
+# 15. Expression change versus boundary movement
+
+```{r}
+ggplot(
+  gene_boundary_expression[
+    !is.na(expression_change)
+  ],
+  aes(
+    x = boundary_classification,
+    y = expression_change
+  )
+) +
+  geom_boxplot(
+    outlier.size = 0.5
+  ) +
+  facet_wrap(
+    ~ transition,
+    scales = "free_y"
+  ) +
+  labs(
+    x = "H3K27me3 boundary movement",
+    y = "Expression change",
+    title =
+      "Chen gene expression near moving H3K27me3 boundaries"
+  ) +
+  theme_bw()
+```
+
+---
+
+# 16. Distance to H3K27me3 boundary
+
+```{r}
+ggplot(
+  gene_boundary_expression[
+    !is.na(boundary_distance_kb)
+  ],
+  aes(
+    x = boundary_classification,
+    y = boundary_distance_kb
+  )
+) +
+  geom_boxplot(
+    outlier.size = 0.5
+  ) +
+  facet_wrap(
+    ~ transition,
+    scales = "free_y"
+  ) +
+  labs(
+    x = "H3K27me3 boundary movement",
+    y = "TSS-to-boundary distance (kb)",
+    title =
+      "Chen gene TSS distance to H3K27me3 boundaries"
+  ) +
+  theme_bw()
+```
+
+---
+
+# 17. Preserve the complete temporal expression pattern
+
+This output contains the expression trajectory and gene coordinates together.
+
+```{r}
+temporal_gene_table <- gene_expression[
+  ,
+  .(
+    SYMBOL,
+    ENSEMBL,
+    chrom,
+    TSS,
+    strand,
+    d0,
+    d1,
+    d3,
+    d5,
+    d7,
+    d11,
+    d15,
+    d18,
+    iPSC
+  )
+]
+
+fwrite(
+  temporal_gene_table,
+  file.path(
+    results_dir,
+    "Chen_temporal_expression_with_gene_coordinates.tsv"
+  ),
+  sep = "\t"
+)
+```
+
+---
+
+# 18. Save all R objects
+
+```{r}
+saveRDS(
+  list(
+    expression = expr_temporal,
+    gene_coordinates = gene_coords,
+    gene_expression = gene_expression,
+    h3k27me3_boundaries = boundaries,
+    boundary_start = boundary_start,
+    gene_boundary_matches =
+      gene_boundary_matches,
+    gene_boundary_expression =
+      gene_boundary_expression
+  ),
+  file.path(
+    results_dir,
+    "Chen_RNA_H3K27me3_boundary_analysis_objects.rds"
+  )
+)
+```
+
+---
+
+# 19. Final output files
+
+```{r}
+list.files(
+  results_dir,
+  pattern = "Chen_.*(boundary|coordinates|expression)",
+  full.names = FALSE
+)
+```
+
+Main output:
+
+```text
+Chen_gene_H3K27me3_boundary_expression.tsv
+```
+
+This table connects:
+
+```text
+Chen gene
+   ↓
+chromosome + TSS
+   ↓
+nearest H3K27me3 boundary
+   ↓
+boundary classification
+(expansion / contraction / stationary)
+   ↓
+distance to boundary
+   ↓
+expression at both ends of the transition
+   ↓
+expression change
+```
+
+The complete temporal expression + genomic coordinate table is:
+
+```text
+Chen_temporal_expression_with_gene_coordinates.tsv
+```
+
+---
+
+# Important interpretation note
+
+This notebook intentionally uses the **TSS** because `Chen_mouse_gene_coordinates.tsv` provides TSS coordinates.
+
+It does NOT claim that TSS is the complete set of regulatory elements associated with a gene.
+
+A separate regulatory-element annotation can be incorporated later without changing the Chen expression matrix or the H3K27me3 boundary analysis.
