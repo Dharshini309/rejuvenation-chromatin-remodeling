@@ -1,116 +1,150 @@
-# Temporal Chromatin Remodeling and Persistent-Rejuvenation Gene Programs
+# H3K27me3 domain dynamics and gene expression during OSKM reprogramming
 
-BIOM/CIS/MTR 5350 final project repository. The work links a human transient-reprogramming/persistent-rejuvenation gene-selection framework to a mouse temporal H3K27me3 domain-remodeling analysis. These are complementary analyses and are kept explicitly separated where species or coordinate systems differ.
+**BIOM/CIS/MTR 5350 Final Project (2026)** · Dharshini Padmavathi Kannan
 
-## Reproduce Fig 1A, Fig 1B and Fig 2 from raw GEO data
+This repository is a reproducible analysis of one mouse reprogramming time course (Chen et al., 2016, *Cell Reports*). It asks three questions:
 
-The whole story uses one system: the Chen et al. (2016) secondary OSKM reprogramming time course. The ChIP-seq (GSE67520) and the expression arrays (GSE67462) were made from the same days.
+1. Do H3K27me3 (Polycomb) domain **boundaries** expand or contract between successive days of OSKM reprogramming? (**Fig 1A**)
+2. When a gene's promoter **gains or loses** H3K27me3 coverage, does its expression change in the direction a repressive mark predicts, in the same transition? (**Fig 1B**)
+3. Which genes follow that rule in each phase, and what biological processes do they share? (**Fig 2**)
 
-- **Fig 1A**: the fraction of H3K27me3 and H3K27ac domain boundaries that expand rather than contract between successive days. This gives the contraction → expansion → contraction phases.
-- **Fig 1B**: whether genes whose promoters gain or lose H3K27me3 in a transition change expression in that same transition, compared with genes whose coverage does not change.
-- **Fig 2**: the genes that follow the repressive rule in each phase. *Silenced* genes gained H3K27me3 and went down; *de-repressed* genes lost H3K27me3 and went up. Also their GO Biological Process enrichment.
+The chromatin data (ChIP-seq, GSE67520) and the expression data (microarray, GSE67462) come from the **same cells at the same days**. This makes it possible to link them gene by gene.
 
-Everything is rebuilt from public files by one Python pipeline. No processed tables from this repo are used.
+---
 
-**In a CoCalc terminal (or any Linux/macOS shell):**
+## 1. Quick start: reproduce every figure
+
+Run in a CoCalc terminal (or any Linux/macOS machine with Python ≥ 3.9 and internet access):
 
 ```bash
 git clone https://github.com/Dharshini309/rejuvenation-chromatin-remodeling.git
 cd rejuvenation-chromatin-remodeling
-pip install -r requirements.txt           # numpy, pandas, scipy, matplotlib (usually already installed)
-python run_pipeline.py                     # ~3-6 min; downloads ~120 MB
+pip install -r requirements.txt        # numpy, pandas, scipy, matplotlib (usually already installed in CoCalc)
+python run_pipeline.py                 # about 3–6 minutes; downloads about 120 MB of public data
 ```
 
-Or open `notebooks/01_boundary_movement_pipeline.ipynb` and run the cells top to bottom. Use a Python 3 kernel.
+When it finishes it prints `Done in … s`. All figures are in `results/figures/` and all tables in `results/tables/`.
 
-| Step | Script | What it does | Main output |
-|---|---|---|---|
-| 1 | `pipeline/step01_download.py` | Downloads 18 peak BEDs (GSE67520; H3K27me3 GSM1648669–677, H3K27ac GSM1648651–659) from GEO, with an EBI mirror as fallback. Records each file's MD5 | `data/raw/GSE67520/`, `results/tables/step01_download_manifest.tsv` |
-| 2 | `pipeline/step02_domains.py` | Merges peaks with gaps ≤ 25 kb into domains (= `bedtools merge -d 25000`), keeping chr1–19, X and Y | `data/processed/domains/*.bed`, `step02_domain_summary.tsv` |
-| 3 | `pipeline/step03_boundaries.py` | Pairs left and right edges between adjacent days by reciprocal nearest neighbour, up to 250 kb apart. Moves of ±5 kb or less count as stationary; otherwise each edge is classed as expansion or contraction | `step03_boundary_movement_all_transitions.tsv` |
-| 4 | `pipeline/step04_summarize_plot.py` | Computes expansion fraction, 95% Wilson CI, exact binomial test vs 0.5 and BH-adjusted q. Draws Fig 1 | `results/figures/Fig1_boundary_expansion_fraction.png/.pdf` |
-| 5 | `pipeline/step05_sensitivity.py` | Re-runs the analysis over merge distances of 10/25/50 kb and stationary tolerances of ±2/5/10 kb | `results/figures/FigS1_sensitivity_H3K27me3.png` |
-| 6 | `pipeline/step06_expression.py` | Downloads the GSE67462 series matrix and GPL6246 annotation and maps probes to genes. Runs a limma moderated t-test (`pipeline/limma_lite.py`) for each successive contrast. DEG = \|log2FC\| ≥ 1 and BH q < 0.05 | `step06_DE_successive_all_genes.tsv`, `step06_DEG_counts.tsv` |
-| 7 | `pipeline/step07_promoter_k27_expression.py` | Classifies each gene's TSS (UCSC RefSeq) in each transition as gained, lost or unchanged H3K27me3 coverage, after an automatic mm9/mm10 build check. Compares log2FC between classes with Mann–Whitney and Fisher tests (BH) | `results/figures/Fig1B_*.png/.pdf`, `Fig1_combined.png/.pdf`, `step07_*.tsv` |
-| 8 | `pipeline/step08_genes_GO.py` | Builds the silenced and de-repressed gene sets per phase. Runs GO BP over-representation (MGI GAF + go-basic.obo, hypergeometric, BH) | `results/figures/Fig2_concordant_genes_GO.png/.pdf`, `step08_*.tsv` |
+**Running the notebook instead:** open `notebooks/01_boundary_movement_pipeline.ipynb` in CoCalc with a Python 3 kernel and choose **Kernel → Restart & Run All**. The cells run the same eight steps in order and show each output and figure as they go. The committed notebook already contains the outputs of a full CoCalc run.
 
-If the GEO expression download or the probe-to-gene mapping fails, step 6 prints a warning and falls back to `GSE67462_gene_expression_FROZEN.tsv`, the replicate-level matrix committed to this repo. This is controlled by `EXPRESSION_SOURCE` in the config, and the source used is recorded in `results/tables/step06_expression_source.tsv`. All parameters live in `pipeline/config.py`. External sources: GEO (GSE67520, GSE67462, GPL6246), UCSC refGene (mm9/mm10) and the Gene Ontology Consortium (go-basic.obo, mgi.gaf). The GO release date is recorded in `results/tables/step08_GO_versions.tsv`. Unit tests with hand-checked answers run with `python -m pytest -q tests/`.
+**Optional unit tests** (they check the algorithms on small, hand-checkable examples; no internet needed):
+```bash
+python -m pytest -q tests/
+```
 
-If the CoCalc project has no internet access, download the 18 `*_peaks.bed(.gz)` files from the GEO sample pages and upload them to `data/raw/GSE67520/`. Then run the same command: step 1 will validate the files instead of downloading them.
+> Notes for CoCalc
+> * Use `pip install -r requirements.txt`, without `--user`. CoCalc runs Python inside a virtual environment, so `--user` fails there.
+> * Cloning this public repository needs no password or GitHub account.
+> * Downloaded raw data go to `data/raw/` and are re-used on later runs. Delete that folder to force a fresh download.
 
-## Scientific questions
+---
 
-1. How does H3K27me3 domain-boundary architecture change over the Chen mouse reprogramming time course?
-2. Do the early-contraction, intermediate-expansion, and late-contraction phases align with phase-associated transcriptional programs?
-3. How do transiently induced and persistent youthward gene programs relate to the H3K27me3 interface-remodeling hypothesis?
-4. Which Nair regulatory elements are linked to the 53-gene human persistent-rejuvenation subset?
-
-## Repository layout
+## 2. Repository layout: where to look
 
 ```text
-.
-├── README.md
-├── analysis/
-│   ├── rejuvenation_master_analysis.Rmd
-│   └── supplementary/
-│       ├── Chen_RNA_H3K27me3_boundary_expression_FIXED_v2.Rmd
-│       └── Chen_H3K27me3_50kb_boundary_expression.Rmd
+rejuvenation-chromatin-remodeling/
+├── README.md                     ← this file
+├── run_pipeline.py               ← ONE command that runs steps 1–8 in order
+├── requirements.txt
+├── pipeline/                     ← the analysis code: one file per step, all commented
+│   ├── config.py                 ← EVERY parameter, sample ID and download URL
+│   ├── step01_download.py        ← download GEO peak files (+ MD5 manifest)
+│   ├── step02_domains.py         ← merge peaks into 25-kb domains
+│   ├── step03_boundaries.py      ← reciprocal nearest-edge matching, expansion/contraction calls
+│   ├── step04_summarize_plot.py  ← expansion fraction, statistics, Fig 1A
+│   ├── step05_sensitivity.py     ← robustness to parameters, Fig S1
+│   ├── step06_expression.py      ← GSE67462 expression → successive-day DEGs
+│   ├── limma_lite.py             ← limma moderated t-test (pure Python; checked against limma)
+│   ├── step07_promoter_k27_expression.py ← promoter H3K27me3 gain/loss vs expression, Fig 1B
+│   └── step08_genes_GO.py        ← concordant genes + GO enrichment, Fig 2
+├── notebooks/
+│   └── 01_boundary_movement_pipeline.ipynb ← same steps, cell by cell, with saved outputs
 ├── data/
-│   ├── GSE67462_gene_expression_temporal_means.tsv
-│   ├── DEG_union_any_step.csv
-│   ├── H3K27me3_global_domain_summary.csv
-│   ├── Nair_53_highconfidence.txt
-│   ├── persistent_53_genes.csv
-│   └── nair_regulatory_elements/
-│       ├── Nair_53genes_all.txt
-│       └── regulatory_peaks_53.txt
-└── docs/
-    ├── AI_implementation_plan.md
-    ├── day10_age_reversal_choice.md
-    └── reference_datasets.md
+│   ├── GSE67462_gene_expression_FROZEN.tsv ← gene × replicate expression matrix (see §4)
+│   ├── raw/                      ← created by the pipeline (downloads; not committed)
+│   └── processed/                ← created by the pipeline (domain BED files; not committed)
+├── results/
+│   ├── figures/                  ← Fig1A, Fig1B, Fig1_combined, Fig2, FigS1 (PNG + PDF)
+│   └── tables/                   ← every intermediate and summary table (TSV)
+├── report/
+│   └── BIOM5350_final_project_writeup.docx ← the 3-page write-up
+├── docs/
+│   ├── AI_prompt_history.md      ← prompts given to the AI assistant and what it did
+│   ├── AI_implementation_plan.md ← analysis plan, human decisions, verification
+│   └── AI_session_2026-12-09_raw_data_pipeline.md ← technical log of the AI session
+├── tests/test_pipeline.py        ← unit tests
+└── legacy/                       ← earlier exploratory work, NOT used by the pipeline (see §6)
 ```
 
-## Day 10 gene-selection rationale
+---
 
-Day 10 is the discovery/selection point used in the project-specific human OSKM analysis. The directional filtering sequence was 1,508 age-associated genes → 684 genes opposed to the iPSC direction → 136 Day 10 youthward/iPSC-opposed genes → 105 genes retained after the persistence criterion. A 53-gene subset was subsequently used for the Nair regulatory-element analysis.
+## 3. What each step does
 
-Do not conflate this discovery point with the approximately Day 13 maturation-phase endpoint reported for specific outcomes in Gill et al. (2022). See [docs/day10_age_reversal_choice.md](docs/day10_age_reversal_choice.md) for the full interpretation.
+| Step | Script | Input → output | Key method / parameter |
+|---|---|---|---|
+| 1 | `step01_download.py` | GEO GSE67520 → 18 peak BED files in `data/raw/GSE67520/` (MD5s in `results/tables/step01_download_manifest.tsv`) | H3K27me3 GSM1648669–677; H3K27ac GSM1648651–659 (d0, d1, d3, d5, d7, d11, d15, d18, iPSC) |
+| 2 | `step02_domains.py` | peaks → domains (`data/processed/domains/`) | Peaks with gaps ≤ 25 kb are merged into one domain (= `bedtools merge -d 25000`); chr1–19, X, Y only |
+| 3 | `step03_boundaries.py` | domains → matched boundary pairs (`step03_boundary_movement_all_transitions.tsv`) | Left and right edges are matched separately by reciprocal nearest neighbour, ≤ 250 kb apart. A move of ≤ 5 kb is stationary; otherwise the edge expands or contracts |
+| 4 | `step04_summarize_plot.py` | → **Fig 1A**, `step04_expansion_fraction_summary.tsv` | Expansion fraction = expanding / (expanding + contracting); exact binomial test vs 0.5; BH correction; 95% Wilson CI |
+| 5 | `step05_sensitivity.py` | → **Fig S1** | Repeats steps 2–4 with merge distances of 10/25/50 kb and stationary tolerances of ±2/5/10 kb |
+| 6 | `step06_expression.py` | expression → `step06_DE_successive_all_genes.tsv`, `step06_DEG_counts.tsv` | Moderated t-test (limma eBayes) for d1 vs d0, d3 vs d1, …, iPSC vs d18. DEG = \|log2FC\| ≥ 1 and BH q < 0.05 |
+| 7 | `step07_promoter_k27_expression.py` | domains + DE → **Fig 1B**, **Fig1_combined**, `step07_*.tsv` | One TSS per gene (UCSC RefSeq). The genome build is checked automatically and **mm9** is selected. Each promoter is classed as Gained / Lost / No change in H3K27me3 coverage. Tests: Mann–Whitney (log2FC) and Fisher (concordant DEGs), with BH correction |
+| 8 | `step08_genes_GO.py` | → **Fig 2**, `step08_concordant_genes.tsv`, `step08_GO_BP_enrichment.tsv` | *Silenced* = gained H3K27me3 and DEG down; *de-repressed* = lost H3K27me3 and DEG up. GO Biological Process enrichment: hypergeometric test, BH, terms of 10–500 genes; MGI annotations propagated up the GO graph |
 
-## Data and provenance
+To change a parameter, edit `pipeline/config.py` and re-run `python run_pipeline.py`. Every output is regenerated.
 
-The current data directory contains processed Chen expression, a processed DEG union, global H3K27me3 domain summaries, the 53-gene human persistent-rejuvenation set, and Nair regulatory-element subsets.
+---
 
-The processed reciprocal-matched H3K27me3 boundary-movement table is still in the project workspace and is not yet committed. Add it as `data/H3K27me3_boundary_movement_ALL_TRANSITIONS.tsv` to reproduce the boundary movement section. The full Nair source mapping file and the long DEG results table are also not mirrored here. See [data/README.md](data/README.md).
+## 4. Data sources
 
-Public datasets and paper links are catalogued in [docs/reference_datasets.md](docs/reference_datasets.md). Primary source article: Gill et al., *Multi-omic rejuvenation of human cells by maturation phase transient reprogramming*, eLife 11:e71624 (2022), https://doi.org/10.7554/eLife.71624.
+| Data | Accession / source | Used for |
+|---|---|---|
+| ChIP-seq peak calls, H3K27me3 and H3K27ac, MEF d0 → iPSC | GEO **GSE67520** (Chen et al. 2016), downloaded automatically | Fig 1A, Fig 1B, Fig 2 |
+| Expression microarray, same time course, 2 replicates per state | GEO **GSE67462**, Affymetrix Mouse Gene 1.0 ST (GPL6246) | Fig 1B, Fig 2 |
+| Gene TSS coordinates | UCSC refGene mm9 (mm10 is downloaded only for the build check) | Fig 1B, Fig 2 |
+| Gene Ontology | geneontology.org `go-basic.obo` + `mgi.gaf` (the release date is written to `step08_GO_versions.tsv`) | Fig 2 |
 
-## Run the analysis
+**About the expression matrix.** GEO processed GSE67462 with a RefSeq-based custom CDF, so its probe IDs are RefSeq accessions such as `NM_001001130.2_at`, not standard GPL6246 IDs.
 
-1. Clone or download this repository.
-2. Open `analysis/rejuvenation_master_analysis.Rmd` from the repository root in RStudio.
-3. Knit the notebook. It installs the required CRAN/Bioconductor packages where possible and writes results under `results/`.
-4. The notebook uses the currently committed processed inputs. Boundary-movement calculations are conditional on the boundary table being present.
+The report uses `data/GSE67462_gene_expression_FROZEN.tsv`. This is the gene × replicate log2 matrix (20,446 genes × 18 arrays) derived from that series matrix during earlier work, and `EXPRESSION_SOURCE = "frozen"` in `config.py` selects it.
 
-## Phase definitions
+To rebuild the matrix directly from GEO instead, set `EXPRESSION_SOURCE = "geo"`. The pipeline then maps each RefSeq accession to its gene symbol through UCSC refGene. Gene-level values can differ slightly from the frozen matrix, depending on how multiple probes per gene are collapsed, so DEG counts may shift a little.
 
-The current descriptive grouping is:
-- **Early contraction:** d0→d1 and d1→d3
-- **Intermediate expansion:** d3→d5, d5→d7 and d7→d11
-- **Late contraction:** d11→d15 and d15→d18
+We used the authors' processed peak calls rather than re-aligning raw reads. Processing 18 ChIP-seq libraries from FASTQ would exceed the 50 GB CoCalc storage limit, and the question concerns domain geometry, which the peak calls capture.
 
-These are project-defined groupings of adjacent transitions, not an independently estimated change-point model.
+---
 
-## Important limitations
+## 5. Main results (from the committed CoCalc run)
 
-- The boundary movement table contains processed reciprocal-matching results; raw ChIP-seq processing and boundary matching are not rerun in the master notebook.
-- The DEG union is a processed input; the original limma model and filtering are not refit.
-- The human 53-gene persistent-rejuvenation set/Nair coordinates and mouse Chen expression/chromatin data are species-distinct. Gene overlap does not establish coordinate compatibility.
-- Nair confidence filtering is treated as upstream provenance; the notebook does not reconstruct the original filtering criterion.
-- Temporal association and boundary proximity do not establish causal regulation.
-- Do not commit passwords, access tokens, patient data, or other sensitive information.
+* **Fig 1A: H3K27me3 boundaries contract, then expand, then contract.**
+  * The expansion fraction was 34.9% (d0→d1), 38.9% (d1→d3), 55.9% (d3→d5), 62.1% (d5→d7), 65.2% (d7→d11), 30.0% (d11→d15) and 24.7% (d15→d18).
+  * Every transition differs from 50% (BH q < 0.001).
+  * H3K27ac moves largely opposite to H3K27me3: it is contraction-biased during d1–d11 and expansion-biased at d11→d15 (72.5%).
+* **Fig 1B: promoter H3K27me3 changes track expression in the predicted direction.**
+  * In early contraction, intermediate expansion and late contraction alike, genes whose promoter **gained** H3K27me3 had lower log2FC than unchanged genes (q ≤ 1e-10), and genes that **lost** it had higher log2FC (q ≤ 1e-9).
+  * Gained genes were 2.8–5.5× more often significantly down-regulated than unchanged genes.
+* **Fig 2: phase-specific gene programs.**
+  * Early silenced genes are enriched for extracellular-matrix organisation (e.g. *Lox*, *Loxl1*, *Loxl2*; q = 3.6e-4).
+  * Intermediate-expansion silenced genes are enriched for integrin-mediated adhesion and axon guidance (*Snai2*, *Serpine1*, *Nrp1*; q ≤ 5e-3).
+  * Late de-repressed genes are enriched for angiogenesis and wound-healing regulation (q = 0.018).
+  * The full tables are in `results/tables/`.
 
-## AI use documentation
+---
 
-See [docs/AI_implementation_plan.md](docs/AI_implementation_plan.md). 
+## 6. `legacy/`: earlier work, kept for transparency
 
+`legacy/` holds the exploratory R notebooks, processed tables and draft documents from before this pipeline existed. This includes an earlier attempt to relate human Nair et al. regulatory elements and a human persistent-rejuvenation gene set to the mouse boundaries.
 
+That cross-species comparison was **dropped**. Human element coordinates cannot be compared with mouse boundary coordinates without orthology and liftOver, so the final analysis uses only the Chen mouse data. Nothing in `legacy/` is read by `run_pipeline.py`.
+
+---
+
+## 7. AI use
+
+An AI assistant (Claude, Anthropic) helped write and debug the pipeline. The scientific decisions, the CoCalc runs and the interpretation were made and checked by the student. See `docs/AI_prompt_history.md` for the prompts and `docs/AI_implementation_plan.md` for the plan, the human decisions and the verification steps.
+
+## References
+
+* Chen J, et al. (2016) Hierarchical Oct4 binding in concert with primed epigenetic rearrangements during somatic cell reprogramming. *Cell Reports* 14:1540–1554. doi:10.1016/j.celrep.2016.01.013
+* Smyth GK (2004) Linear models and empirical Bayes methods for assessing differential expression in microarray experiments. *Stat Appl Genet Mol Biol* 3:3.
+* Gene Ontology Consortium (2023) The Gene Ontology knowledgebase in 2023. *Genetics* 224:iyad031.

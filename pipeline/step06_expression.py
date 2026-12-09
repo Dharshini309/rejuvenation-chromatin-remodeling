@@ -148,6 +148,24 @@ def assign_states(meta: pd.DataFrame) -> pd.DataFrame:
     return smap.sort_values(["state", "replicate"]).reset_index(drop=True)
 
 
+def refseq_probe_symbols(probe_ids) -> pd.Series:
+    """
+    probe ID "NM_001001130.2_at" -> gene symbol via UCSC refGene (mm10):
+    strip "_at" and the version suffix, then look the accession up in
+    refGene's name -> name2 columns. Accessions with >1 symbol are dropped.
+    """
+    path = config.ANNOT_DIR / "refGene_mm10.txt.gz"
+    fetch_any(config.REFGENE_URLS["mm10"], path)
+    rg = pd.read_csv(path, sep="\t", header=None, usecols=[1, 12], names=["acc", "symbol"])
+    rg = rg.drop_duplicates()
+    ok = rg.groupby("acc")["symbol"].nunique() == 1
+    acc2sym = rg[rg["acc"].isin(ok[ok].index)].drop_duplicates("acc").set_index("acc")["symbol"]
+    ids = pd.Index(probe_ids).astype(str)
+    acc = ids.str.replace(r"_at$", "", regex=True).str.replace(r"\.\d+$", "", regex=True)
+    sym = pd.Series(acc.map(acc2sym).to_numpy(), index=ids)
+    return sym.dropna()
+
+
 # --------------------------------------------------------------------------
 def collapse_to_genes(expr: pd.DataFrame, symbols: pd.Series) -> pd.DataFrame:
     """Keep, for each gene, the probe with the highest mean log2 expression."""
@@ -194,6 +212,10 @@ def genes_from_geo():
     if expr.shape[0] == 0 or expr.notna().sum().sum() == 0:
         raise RuntimeError("The GEO series matrix contains no expression values.")
     symbols = read_platform_symbols(annot_path)
+    if expr.index.astype(str).str.match(r"^[NX][MR]_\d+(\.\d+)?_at$").mean() > 0.5:
+        # Custom RefSeq CDF (e.g. "NM_001001130.2_at"): map accession -> symbol
+        symbols = refseq_probe_symbols(expr.index)
+        annot_path = Path("refGene_mm10.txt.gz (RefSeq accession -> symbol)")
     print(f"  platform file {annot_path.name}: {len(symbols):,} probes with one gene symbol; "
           f"first IDs: {symbols.index[:3].tolist()} -> {symbols.iloc[:3].tolist()}")
     overlap = expr.index.astype(str).str.strip().isin(symbols.index.str.strip()).sum()
@@ -243,10 +265,12 @@ def genes_from_frozen():
 def run_expression(write: bool = True):
     source = config.EXPRESSION_SOURCE
     genes = None
+    if source == "frozen":
+        print("  expression source set to 'frozen' in config (the matrix used for the report)")
     if source in ("auto", "geo"):
         try:
             genes, smap = genes_from_geo()
-            source = "GEO series matrix (GSE67462) + GPL6246 annotation"
+            source = "GEO series matrix (GSE67462), probes mapped to genes"
         except Exception as exc:
             if config.EXPRESSION_SOURCE == "geo":
                 raise
@@ -254,7 +278,8 @@ def run_expression(write: bool = True):
             print("  !!! Falling back to the repository's frozen GSE67462 gene matrix.\n")
     if genes is None:
         genes, smap = genes_from_frozen()
-        source = "repository file GSE67462_gene_expression_FROZEN.tsv (fallback)"
+        source = ("data/GSE67462_gene_expression_FROZEN.tsv"
+                  + (" (fallback after GEO route failed)" if config.EXPRESSION_SOURCE != "frozen" else ""))
     print(f"  expression source: {source}")
 
     de = moderated_contrasts(genes, [c.split("_rep")[0] for c in genes.columns], CONTRASTS)

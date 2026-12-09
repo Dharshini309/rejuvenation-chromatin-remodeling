@@ -142,13 +142,20 @@ GSE67462_SAMPLE_MAP = {
     "GSM1647470": "iPSC", "GSM1647471": "iPSC",
 }
 
-# Where expression comes from: "auto" = GEO first, repository frozen matrix if
-# GEO fails; "geo" = GEO only (error if it fails); "frozen" = repository file only.
-EXPRESSION_SOURCE = "auto"
+# Where expression comes from.
+#   "frozen" (default; used for every figure and number in the report):
+#       data/GSE67462_gene_expression_FROZEN.tsv - gene x replicate log2 matrix
+#       derived earlier (in R) from the GEO series matrix of GSE67462.
+#   "geo": rebuild the gene matrix directly from the GEO series matrix. GSE67462
+#       was processed with a RefSeq-based custom CDF, so probe IDs look like
+#       "NM_001001130.2_at"; they are mapped to gene symbols through UCSC
+#       refGene (mm10) accession -> symbol. Gene-level values can differ
+#       slightly from the frozen matrix (probe collapsing), so DEG counts shift.
+#   "auto": try "geo", fall back to "frozen" if it fails.
+EXPRESSION_SOURCE = "frozen"
 FROZEN_EXPRESSION_CANDIDATES = [
-    REPO_ROOT / "GSE67462_gene_expression_FROZEN.tsv",
     REPO_ROOT / "data" / "GSE67462_gene_expression_FROZEN.tsv",
-    REPO_ROOT.parent / "rejuvenation-chromatin-remodeling" / "GSE67462_gene_expression_FROZEN.tsv",
+    REPO_ROOT / "GSE67462_gene_expression_FROZEN.tsv",
 ]
 FROZEN_GSM = {f"{s}_rep{r}": gsm for (s, r), gsm in zip(
     [(s, r) for s in TIMEPOINTS for r in (1, 2)], list(GSE67462_SAMPLE_MAP))}
