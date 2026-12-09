@@ -131,20 +131,9 @@ We used the authors' processed peak calls rather than re-aligning raw reads. Pro
 
 ---
 
-## 6. `legacy/`: earlier work, kept for transparency
-
-`legacy/` holds the exploratory R notebooks, processed tables and draft documents from before this pipeline existed. This includes an earlier attempt to relate human Nair et al. regulatory elements and a human persistent-rejuvenation gene set to the mouse boundaries.
-
-That cross-species comparison was **dropped**. Human element coordinates cannot be compared with mouse boundary coordinates without orthology and liftOver, so the final analysis uses only the Chen mouse data. Nothing in `legacy/` is read by `run_pipeline.py`.
-
----
-
-## 7. AI use
-
-An AI assistant (Claude, Anthropic) helped write and debug the pipeline. The scientific decisions, the CoCalc runs and the interpretation were made and checked by the student. See `docs/AI_prompt_history.md` for the prompts and `docs/AI_implementation_plan.md` for the plan, the human decisions and the verification steps.
 
 ## References
 
 * Chen J, et al. (2016) Hierarchical Oct4 binding in concert with primed epigenetic rearrangements during somatic cell reprogramming. *Cell Reports* 14:1540–1554. doi:10.1016/j.celrep.2016.01.013
 * Smyth GK (2004) Linear models and empirical Bayes methods for assessing differential expression in microarray experiments. *Stat Appl Genet Mol Biol* 3:3.
-* Gene Ontology Consortium (2023) The Gene Ontology knowledgebase in 2023. *Genetics* 224:iyad031.
+
